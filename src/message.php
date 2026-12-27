@@ -563,7 +563,7 @@ class message {
       *
       * @param bool $readOnly Selecting read-only mode
       *
-      * @return string mime message data
+      * @return string|false mime message data, false on error
       */
 
      public function getMimemessage($readOnly = true) {

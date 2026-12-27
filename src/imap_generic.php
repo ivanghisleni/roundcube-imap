@@ -13,11 +13,14 @@ class imap_generic extends \rcube_imap_generic {
     /**
      * Fetch the full MIME message of a given mailbox and uid
      *
+     * Only the tagged OK makes it a result: a connection lost halfway would otherwise hand back a
+     * message cut short that nothing tells apart from a complete one.
+     *
      * @param string $mailbox   Name of mailbox in logged in account
      * @param int    $uid       UID
      * @param bool   $readOnly  Selecting read-only mode
      *
-     * @return string message data
+     * @return string|false message data, false on error
      */
 
     public function fetchMimemessage($mailbox, $uid, $readOnly = true) {
@@ -38,16 +41,24 @@ class imap_generic extends \rcube_imap_generic {
         $message = "";
 
         do {
-            $line = $this->readFullLine(4096);
-            
-            if (!$line) {
-                break;
+            $line = $this->readCompleteLine(4096);
+
+            if ($line === null) {
+                $this->setError(self::ERROR_COMMAND, "Connection lost before the $cmd response ended");
+                return false;
             }
 
             $message .= $line . "\r\n";
             
         }
         while (!$this->startsWith($line, $key, true));
+
+        if (!$this->fp OR !$this->startsWith($line, $key) OR $this->parseResult($line, "$cmd: ") != self::ERROR_OK) {
+            if ($this->errornum == self::ERROR_OK) {
+                $this->setError(self::ERROR_BAD, "$cmd failed: " . trim($line));
+            }
+            return false;
+        }
 
         $replace_match = '/^(?:A[0-9]+ OK FETCH .*|\* [0-9]+ FETCH .*|\)\s*)$(?:\r\n|\n)?/im';
         $message_result = preg_replace($replace_match, '', $message);
@@ -138,9 +149,8 @@ class imap_generic extends \rcube_imap_generic {
 
 
     /**
-     * readFullLine() for a response whose literal must arrive whole. On a connection lost inside a
-     * literal readFullLine() never returns (readBytes() answers '' at EOF, the loop only stops on
-     * null), and a line cut short comes back as if it were complete.
+     * readFullLine() for a response whose literal must arrive whole: on a connection lost halfway
+     * readFullLine() returns the line cut short as if it were complete.
      *
      * @param int $size Max size of a line read at once
      *
