@@ -177,7 +177,7 @@ class imap_genericTest extends TestCase {
 
     /**
      * The connection drops at every byte of a complete answer: the header is never returned cut
-     * short, and the read never loops (readFullLine() spins forever on EOF inside a literal)
+     * short, and the read never loops
      */
     public function testNeverReturnsAHeaderCutShortWhereverTheConnectionDrops(): void {
         $answer = self::headerAnswer('A0001');
@@ -222,6 +222,52 @@ class imap_genericTest extends TestCase {
 
         $this->assertSame(self::HEADER, $imap->fetchMimeheader('INBOX', 7));
         $this->assertSame($other, $imap->fetchMimeheader('INBOX', 8));
+    }
+
+    private const MESSAGE = "From: a@example.com\r\nSubject: hello {5}\r\n\r\nBody (x) caff\xC3\xA8\r\n";
+
+    private static function messageAnswer(string $tag): string {
+        return "* 2 FETCH (UID 7 RFC822 " . self::literal(self::MESSAGE) . ")\r\n$tag OK FETCH completed\r\n";
+    }
+
+    public function testFetchesTheFullMessage(): void {
+        $imap = new scripted_imap_generic([self::messageAnswer('A0001'), self::messageAnswer('A0002')], 'INBOX');
+
+        $first = $imap->fetchMimemessage('INBOX', 7);
+
+        $this->assertStringContainsString(self::MESSAGE, $first);
+        $this->assertSame($first, $imap->fetchMimemessage('INBOX', 7));
+        $this->assertSame(['A0001 UID FETCH 7 RFC822', 'A0002 UID FETCH 7 RFC822'], $imap->sent());
+    }
+
+    // The connection drops at every byte of a complete answer: the message is never returned cut short
+    public function testNeverReturnsAMessageCutShortWhereverTheConnectionDrops(): void {
+        $answer = self::messageAnswer('A0001');
+
+        for ($length = 0; $length < strlen($answer) - 1; $length++) {
+            $imap = new scripted_imap_generic([substr($answer, 0, $length)], 'INBOX');
+
+            $this->assertFalse($imap->fetchMimemessage('INBOX', 7), "answer cut at byte $length");
+            $this->assertNotSame(\rcube_imap_generic::ERROR_OK, $imap->errornum, "answer cut at byte $length");
+        }
+    }
+
+    // The text of the refusal used to come back as if it were the message
+    public function testReturnsFalseWhenTheServerRefusesTheMessage(): void {
+        foreach (["A0001 NO Message expunged\r\n", "A0001 BAD Error\r\n", "* BYE Shutting down\r\n"] as $answer) {
+            $imap = new scripted_imap_generic([$answer], 'INBOX');
+
+            $this->assertFalse($imap->fetchMimemessage('INBOX', 7), $answer);
+        }
+    }
+
+    // execute() reads with readFullLine(), which used to spin forever on EOF inside a literal
+    public function testACommandEndsWhenTheConnectionDropsInsideALiteral(): void {
+        $imap = new scripted_imap_generic(["* LIST () \"/\" {500}\r\nINB"], 'INBOX');
+
+        [$code] = $imap->execute('LIST', ['""', '*']);
+
+        $this->assertNotSame(\rcube_imap_generic::ERROR_OK, $code);
     }
 
 }
